@@ -1,4 +1,4 @@
-import { parseAbiItem, toEventSelector, type AbiEvent, type Hex } from 'viem';
+import { pad, parseAbiItem, toEventSelector, toFunctionSelector, type AbiEvent, type AbiFunction, type Hex } from 'viem';
 
 export type Category =
   | 'upgrade'
@@ -24,6 +24,12 @@ export interface WatchedEvent {
   topic0: Hex;
   /** One-line English description */
   description: string;
+  /**
+   * Set for a DSNote record (2026-10-10): the anonymous `LogNote` a MakerDAO-style contract emits for a call to
+   * this function. `topic0` is then the function selector padded to 32 bytes (an anonymous log has no event
+   * signature topic) and `abi` the shared LogNote layout; `decode.ts` reads the call out of the note's data.
+   */
+  note?: AbiFunction;
 }
 
 /**
@@ -32,7 +38,23 @@ export interface WatchedEvent {
  * Adding an entry: pick a stable `<family>.<snake_case>` key, keep the description one line, add
  * the human phrasing in apps/notifier (DESCRIBERS), apps/publisher (PHRASERS, digest KEY_*) and
  * apps/web/lib/describe.ts, and bump the topic0 count asserted in test/events.test.ts
- * (330 unique signatures / 279 keys since Aave Governance V3 core + PayloadsController on 2026-09-29;
+ * (444 unique topic0s / 383 keys since the four Swell AccessControlManager pause events on 2026-10-23;
+ * 440 / 379 since the four StarkWare Proxy, 23 Lido Dual Governance and four a.DI CrossChainController events on 2026-10-19;
+ * 409 / 348 since the four Safenet Staking, ten Curve LlamaLend Configurator and the Curve GaugeController NewGauge events on 2026-10-17;
+ * 394 / 333 since the two Moonwell TemporalGovernor events the same day;
+ * 392 / 331 since the six Lighter UpgradeGatekeeper events and SSV `OracleReplaced` on 2026-10-16;
+ * 385 / 324 since Polygon PoS `ProxyUpdated` joined `proxy.upgraded` on 2026-10-15;
+ * 384 / 324 since the three Spark Executor events on 2026-10-13;
+ * 381 / 321 since the two ZKsync ValidatorTimelock delay events on 2026-10-12;
+ * 379 / 319 since the three StarGuard events on 2026-10-11;
+ * 376 / 316 since the Sky Chief `Lift` and the three DSPause notes on 2026-10-10;
+ * 372 / 312 since the two Across keys on 2026-10-09; 370 / 310 since the Aragon Voting
+ * layouts on 2026-10-08; 367 / 310 since Safe
+ * ChangedModuleGuard and the Sky RateLimitDataSet on 2026-10-06;
+ * 365 / 308 since the Sky Prime Agent role events; OwnerUpdated / OwnerChanged were added
+ * on 2026-10-05 and removed on 2026-10-06, see `ownable.transferred`; 357 / 300 since the Lido
+ * exited-keys report and 356 / 299 since the Sky PAS BeamState family, all on 2026-10-05; 336 / 285 since the
+ * Lido node operator + Polygon checkpoint reward keys on 2026-10-01; 330 / 279 since Aave Governance V3 core + PayloadsController on 2026-09-29;
  * 317 / 268 with the OZ Governor late-quorum / quorum / timelock keys and 313 / 264 with the Venus
  * GovernorBravo typed ProposalCreated + settings keys the same day; 305 / 257 since the Lido Easy
  * Track + Arbitrum Security Council manager
@@ -67,8 +89,37 @@ const SPECS: readonly Spec[] = [
     'proxy.upgraded',
     'upgrade',
     'critical',
-    'Proxy implementation address was changed (ERC-1967 Upgraded).',
+    'Proxy implementation address was changed (ERC-1967 Upgraded; Polygon PoS ProxyUpdated).',
     'event Upgraded(address indexed implementation)',
+    // ZeppelinOS AdminUpgradeabilityProxy (2026-10-02): Circle's FiatTokenProxy (USDC, EURC, cbBTC and
+    // their forks) emits the implementation non-indexed; same topic0, so only a second layout decodes it.
+    'event Upgraded(address implementation)',
+    // Polygon PoS L1 proxies (2026-10-15): the StakeManagerProxy was upgraded on 13 Oct 2026 (Ethereum tx
+    // 0x53ddccd0…b65, block 26,182,820, log 236: 0x3ad8…076c -> 0x428d…506e) through the Polygon Timelock, and we
+    // posted only "Timelock scheduled an operation" because this event was unknown. Polygon's `Proxy` and
+    // `UpgradableProxy` (matic contracts and pos-portal) declare it with these names and emit (new, old). Its
+    // arguments are `_new` / `_old`, not `implementation`; readers fall back to `_new`. Scoped to the verified
+    // Polygon PoS proxies in scope.ts: a signature is not a meaning.
+    'event ProxyUpdated(address indexed _new, address indexed _old)',
+  ],
+  // Maple proxies (2026-10-28, GAP-SCAN-2026-10-28 row 3): a Maple proxy is upgraded by version from its factory and
+  // logs its own Upgraded(toVersion, arguments) (topic 0xaaaa7ee6), not the ERC-1967 one. On 27 Oct 13:12 one Security
+  // Admin Safe tx (0x81854c47…4ca4) moved 6 PoolManagers v400 -> v500; we posted one of them as "found by reading state;
+  // no event we decode". The factory's InstanceUpgraded repeats the same upgrade (and covers the withdrawal managers):
+  // stored as info, never a post of its own.
+  [
+    'proxy.version_upgraded',
+    'upgrade',
+    'critical',
+    'A versioned proxy (Maple) was upgraded to a new implementation version from its factory (Upgraded(toVersion, arguments)).',
+    'event Upgraded(uint256 toVersion, bytes arguments)',
+  ],
+  [
+    'proxy.instance_upgraded',
+    'upgrade',
+    'info',
+    'A proxy factory (Maple) upgraded one of its instances to a new version (InstanceUpgraded).',
+    'event InstanceUpgraded(address indexed instance, uint256 indexed fromVersion, uint256 indexed toVersion, bytes arguments)',
   ],
   [
     'proxy.admin_changed',
@@ -90,6 +141,9 @@ const SPECS: readonly Spec[] = [
     'critical',
     'Diamond (EIP-2535) facets were added, replaced or removed.',
     'event DiamondCut((address facetAddress, uint8 action, bytes4[] functionSelectors)[] _diamondCut, address _init, bytes _calldata)',
+    // 2026-10-27 (queue cb): the Venus Core Comptroller (Diamond.sol) emits the cut list alone, topic 0x2e97860c
+    // (VIP-672, BNB tx 0x9354…f51c log 0xc4, 26 Oct 07:09 UTC); there is no init call.
+    'event DiamondCut((address facetAddress, uint8 action, bytes4[] functionSelectors)[] _diamondCut)',
   ],
   // Compound-style delegators (2026-09-07): Comptroller/Unitroller, cTokens (CErc20Delegator),
   // GovernorBravoDelegator and every fork (Venus, Moonwell, Benqi, Sonne, Strike...). The
@@ -131,6 +185,15 @@ const SPECS: readonly Spec[] = [
     'critical',
     'Contract ownership was transferred to a new owner.',
     'event OwnershipTransferred(address indexed previousOwner, address indexed newOwner)',
+    // Circle FiatToken Ownable (2026-10-02): non-indexed. cbBTC's owner moved on 1 Oct 23:41 UTC with this
+    // log (block 26,100,820), the watcher could not decode it and the poller reported a "silent" change.
+    'event OwnershipTransferred(address previousOwner, address newOwner)',
+    // NOT here, on purpose (2026-10-06): OwnerUpdated(address,address) and OwnerChanged(address,address). Added on
+    // 5 Oct as "two more names for the same fact" (thirdweb's Ownable, Uniswap V3 Factory) and removed the next
+    // morning: MassMoney's SmartAccountOwnerResolver 0x6DeF…ec49 emits OwnerUpdated(massSmartAccount, owner), a
+    // wallet registry line, on four chains, and 12 of the 13 rows the layout produced in 18 hours were that, stored
+    // as critical "ownership transferred". A signature is not a meaning. They may come back only behind a check
+    // that the emitter's own owner() equals the new owner at that block.
   ],
   [
     'ownable.transfer_started',
@@ -187,6 +250,23 @@ const SPECS: readonly Spec[] = [
     'high',
     'The admin role governing an AccessControl role was changed.',
     'event RoleAdminChanged(bytes32 indexed role, bytes32 indexed previousAdminRole, bytes32 indexed newAdminRole)',
+  ],
+  // Controller lists (2026-10-27, gap scan row 1): the ENS .eth BaseRegistrar lets its controllers register and renew
+  // names. "Activate ENSv2" (tx 0xed4ea910…741f) removed all five and added the Graveyard and ETHRenewerV1; none of the
+  // seven logs had a row. Same signature on other controller-list contracts (one indexed address).
+  [
+    'access.controller_added',
+    'access',
+    'critical',
+    'A controller (an address the contract lets register, mint or renew on its behalf) was added (ControllerAdded).',
+    'event ControllerAdded(address indexed controller)',
+  ],
+  [
+    'access.controller_removed',
+    'access',
+    'high',
+    'A controller was removed from a contract\'s controller list (ControllerRemoved).',
+    'event ControllerRemoved(address indexed controller)',
   ],
   // MakerDAO / Sky "auth" pattern (2026-09-07): `wards[usr]` on every Maker core module (Vat,
   // Jug, Spot, Dog, Vow, PSM, OSM...), Spark and countless forks. A ward can do anything the
@@ -281,6 +361,17 @@ const SPECS: readonly Spec[] = [
     'The Safe transaction guard was changed.',
     'event ChangedGuard(address guard)',
     'event ChangedGuard(address indexed guard)',
+  ],
+  // Safe v1.5.0 (2026-10-06, GAP-SCAN-2026-10-06): the guard that checks transactions coming from modules. On
+  // 5 Oct one operator set it on 5,273 Arbitrum Safes while moving them to the v1.5.0 singleton, and we stored the
+  // singleton and guard changes but not this one. Topic0 and the indexed layout from a live log (Arbitrum tx
+  // 0x7f572caa…5095: topics [0xcd1966d6…, moduleGuard]).
+  [
+    'safe.changed_module_guard',
+    'multisig',
+    'critical',
+    'The Safe module guard was changed (Safe v1.5.0 ChangedModuleGuard): the contract that can veto transactions sent by modules.',
+    'event ChangedModuleGuard(address indexed moduleGuard)',
   ],
   [
     'safe.changed_fallback_handler',
@@ -399,6 +490,11 @@ const SPECS: readonly Spec[] = [
     'event ProposalCreated(uint256 proposalId, address proposer, address[] targets, uint256[] values, string[] signatures, bytes[] calldatas, uint256 voteStart, uint256 voteEnd, string description)',
     'event ProposalCreated(uint256 id, address proposer, address[] targets, uint256[] values, string[] signatures, bytes[] calldatas, uint256 startBlock, uint256 endBlock, string description, uint8 proposalType)',
     'event ProposalCreated(uint256 indexed proposalId, address indexed creator, uint8 indexed accessLevel, bytes32 ipfsHash)',
+    // Aragon Voting (Lido) and Curve's fork (2026-10-08): a vote is that DAO's proposal. The sources name the
+    // arguments `voteId`, `creator`, `metadata`; they carry our names here so every describer reads them as it
+    // reads a Governor proposal. Decoded only for the Voting apps in `scope.ts` (a signature is not a meaning).
+    'event StartVote(uint256 indexed proposalId, address indexed proposer, string description)',
+    'event StartVote(uint256 indexed proposalId, address indexed proposer, string description, uint256 minBalance, uint256 minTime, uint256 totalSupply, uint256 creatorVotingPower)',
   ],
   // OZ / Bravo `(proposalId, etaSeconds)` and Aave Governance V3's `(proposalId, votesFor, votesAgainst)`
   // (2026-09-29): there the eta belongs to each payload, see `payloads.queued`. Different types, overload key.
@@ -418,11 +514,17 @@ const SPECS: readonly Spec[] = [
     'A governance proposal was executed.',
     'event ProposalExecuted(uint256 proposalId)',
     'event ProposalExecuted(uint256 indexed proposalId)',
+    // Aragon Voting / Curve Voting (2026-10-08): Curve ownership vote 1499 executed on 6 Oct with `set_killed` on
+    // one contract and an Agent call on another, neither of which logs anything, and left no row at all.
+    'event ExecuteVote(uint256 indexed proposalId)',
   ],
+  // `high` since 2026-10-08: on 7 Oct Compound's proposal guardian (a 5-of-9 Safe) cancelled proposals 612 and 613
+  // nine hours after they were queued. We had posted the queue with its ETA; the cancel was `info`, so it reached
+  // no post, no alert and no subscriber, and our post stood uncorrected for a day.
   [
     'governor.proposal_canceled',
     'governance',
-    'info',
+    'high',
     'A governance proposal was canceled.',
     'event ProposalCanceled(uint256 proposalId)',
     'event ProposalCanceled(uint256 indexed proposalId)',
@@ -435,6 +537,15 @@ const SPECS: readonly Spec[] = [
     'high',
     'An account was blacklisted by the token issuer.',
     'event Blacklisted(address indexed _account)',
+    // Tether USDT on Ethereum (2026-10-30: its 29 Oct freezes of the Binance hack wallets were not recorded).
+    'event AddedBlackList(address _user)',
+    // 2026-10-30 (gap scan): the other issuers that froze the Binance hack wallets on 29 Oct; each layout checked
+    // against a raw log (topics count): Ripple RLUSD, World Liberty USD1 + First Digital FDUSD, Paxos PYUSD,
+    // Tether USDT0.
+    'event AccountPaused(address account)',
+    'event Freeze(address indexed caller, address indexed account)',
+    'event FreezeAddress(address indexed addr)',
+    'event BlockPlaced(address indexed _user)',
   ],
   [
     'token.unblacklisted',
@@ -442,6 +553,18 @@ const SPECS: readonly Spec[] = [
     'info',
     'An account was removed from the token blacklist.',
     'event UnBlacklisted(address indexed _account)',
+    'event RemovedBlackList(address _user)',
+    'event AccountUnpaused(address account)',
+    'event Unfreeze(address indexed caller, address indexed account)',
+    'event UnfreezeAddress(address indexed addr)',
+    'event BlockReleased(address indexed _user)',
+  ],
+  [
+    'token.blacklisted_funds_destroyed',
+    'token_admin',
+    'critical',
+    'The token issuer burned the balance of a blacklisted account (Tether DestroyedBlackFunds).',
+    'event DestroyedBlackFunds(address _blackListedUser, uint256 _balance)',
   ],
   [
     'token.master_minter_changed',
@@ -889,6 +1012,37 @@ const SPECS: readonly Spec[] = [
     'A pause flag was toggled (Balancer v3 VaultPausedStateChanged or Compound Comet PauseAction); the args say whether it is a pause or an unpause.',
     'event VaultPausedStateChanged(bool paused)',
     'event PauseAction(bool supplyPaused, bool transferPaused, bool withdrawPaused, bool absorbPaused, bool buyPaused)',
+    // Comet extended pauses (2026-11-02): compound-finance/comet CometExtAssetList, delegatecalled from the Comet
+    // proxy so the log address is the market; `onlyGovernorOrPauseGuardian`. On 30 Oct the guardian lifted
+    // PauseAction on OP / Arbitrum / Base at 02:46 but set CollateralSupplyPauseAction(true) in the same tx and
+    // lifted it only at ~15:20; without these the feed showed the markets as fully reopened 12 h early.
+    'event BaseSupplyPauseAction(bool baseSupplyPaused)',
+    'event CollateralSupplyPauseAction(bool collateralSupplyPaused)',
+    'event CollateralTransferPauseAction(bool collateralTransferPaused)',
+    'event CollateralWithdrawPauseAction(bool collateralWithdrawPaused)',
+    'event LendersTransferPauseAction(bool lendersTransferPaused)',
+    'event LendersWithdrawPauseAction(bool lendersWithdrawPaused)',
+    'event BorrowersTransferPauseAction(bool borrowersTransferPaused)',
+    'event BorrowersWithdrawPauseAction(bool borrowersWithdrawPaused)',
+    'event CollateralAssetSupplyPauseAction(uint24 assetIndex, bool collateralAssetSupplyPaused)',
+    'event CollateralAssetTransferPauseAction(uint24 assetIndex, bool collateralAssetTransferPaused)',
+    'event CollateralAssetWithdrawPauseAction(uint24 assetIndex, bool collateralAssetWithdrawPaused)',
+  ],
+  // Same source: the pause guardian can retire one collateral of a Comet market (supply of it is paused with it);
+  // only the governor can bring it back.
+  [
+    'lending.comet_collateral_deactivated',
+    'pause',
+    'high',
+    'The pause guardian deactivated a collateral asset of a Compound III market (supply of that collateral is paused with it).',
+    'event CollateralDeactivated(uint24 assetIndex)',
+  ],
+  [
+    'lending.comet_collateral_activated',
+    'pause',
+    'high',
+    'Governance re-activated a collateral asset of a Compound III market (supply of that collateral is unpaused with it).',
+    'event CollateralActivated(uint24 assetIndex)',
   ],
 
   // ---- lending: Aave V3 PoolAddressesProvider (2026-09-22) -----------------------------------------
@@ -1055,7 +1209,7 @@ const SPECS: readonly Spec[] = [
     'lending.pending_ltv_changed',
     'parameters',
     'high',
-    'A pending LTV was recorded for a frozen reserve of an Aave V3.3+ market (PendingLtvChanged); it applies when the reserve is unfrozen.',
+    'An Aave V3.3+ reserve LTV was parked as pending (freeze or LTV-zero sets the live LTV to 0) or the pending value was cleared (0) when that was lifted (PendingLtvChanged).',
     'event PendingLtvChanged(address indexed asset, uint256 ltv)',
   ],
   // Two events, one key: Aave ReserveInterestRateStrategyChanged and Compound-style cToken
@@ -1225,10 +1379,11 @@ const SPECS: readonly Spec[] = [
     'event VariableDebtTokenUpgraded(address indexed asset, address indexed proxy, address indexed implementation)',
   ],
   // Two events, one key: Aave ReserveFactorChanged (bps) and Compound-style cToken NewReserveFactor (1e18 mantissa).
+  // Ceiling high since 2026-10-20: a per-log rule (severity.ts) keeps ordinary changes info.
   [
     'lending.reserve_factor_changed',
     'parameters',
-    'info',
+    'high',
     'The reserve factor of a lending market was changed (Aave ReserveFactorChanged in bps or Compound-style NewReserveFactor as a 1e18 mantissa).',
     'event ReserveFactorChanged(address indexed asset, uint256 oldReserveFactor, uint256 newReserveFactor)',
     'event NewReserveFactor(uint256 oldReserveFactorMantissa, uint256 newReserveFactorMantissa)',
@@ -1600,9 +1755,873 @@ const SPECS: readonly Spec[] = [
     'A staking module was added to the Lido StakingRouter (StakingModuleAdded).',
     'event StakingModuleAdded(uint256 indexed stakingModuleId, address stakingModule, string name, address createdBy)',
   ],
+  // Lido curated module, NodeOperatorsRegistry (2026-10-01, GAP-SCAN-2026-10-01 row 2): operator 21
+  // "Consensys" cut its vetted keys 11 h before MetaMask Staking disclosed a compromise, and we had none of
+  // these. Signatures from lidofinance/core `0.4.24/nos/NodeOperatorsRegistry.sol`; each topic0 matched
+  // against logs of the Ethereum registry 0x5503…28d5 over the previous ~11 months (active 2, name 2,
+  // reward address 1, vetted 79, target limit 2). The two-argument TargetValidatorsCountChanged and
+  // NodeOperatorAdded had no logs in that window and are left out.
+  [
+    'staking.operator_active_set',
+    'access',
+    'high',
+    'A Lido node operator was activated or deactivated (NodeOperatorActiveSet): a deactivated operator gets no new deposits.',
+    'event NodeOperatorActiveSet(uint256 indexed nodeOperatorId, bool active)',
+  ],
+  [
+    'staking.operator_name_set',
+    'parameters',
+    'info',
+    'A Lido node operator was renamed (NodeOperatorNameSet).',
+    'event NodeOperatorNameSet(uint256 indexed nodeOperatorId, string name)',
+  ],
+  [
+    'staking.operator_reward_address_set',
+    'parameters',
+    'high',
+    "A Lido node operator's reward address was changed (NodeOperatorRewardAddressSet): its share of staking rewards now goes there.",
+    'event NodeOperatorRewardAddressSet(uint256 indexed nodeOperatorId, address rewardAddress)',
+  ],
+  [
+    'staking.operator_vetted_keys_changed',
+    'parameters',
+    'info',
+    "A Lido node operator's vetted signing key count changed (VettedSigningKeysCountChanged): the cap on validators it can be deposited into.",
+    'event VettedSigningKeysCountChanged(uint256 indexed nodeOperatorId, uint256 approvedValidatorsCount)',
+  ],
+  [
+    'staking.operator_target_limit_set',
+    'parameters',
+    'high',
+    "A Lido node operator's target validator limit was set (TargetValidatorsCountChanged; mode 0 off, 1 soft, 2 forced): above the target its validators are exited first.",
+    'event TargetValidatorsCountChanged(uint256 indexed nodeOperatorId, uint256 targetValidatorsCount, uint256 targetLimitMode)',
+  ],
+  // 2026-10-05 (MARKET-SCAN-2026-10-05 lack 1): the accounting oracle's daily report of how many of an operator's
+  // validators have exited, cumulative. It is how the MetaMask Staking exit shows on chain (operator 21: 5,809 on
+  // 2 Oct, 7,186 on 3 Oct, 8,970 on 4 Oct, of 11,213). Topic0 matched against 272 logs of the four Lido modules
+  // over ~31 days; no other emitter on Ethereum in 90 days. Accounting, not a control change: info, never posted,
+  // and kept out of the daily lead (DAILY_LEAD_NOISE_KEYS).
+  [
+    'staking.operator_exited_keys_changed',
+    'parameters',
+    'info',
+    "A Lido node operator's exited validator count was reported (ExitedSigningKeysCountChanged; cumulative, from the accounting oracle).",
+    'event ExitedSigningKeysCountChanged(uint256 indexed nodeOperatorId, uint256 exitedValidatorsCount)',
+  ],
+  // Polygon PoS StakingInfo (2026-10-01, GAP-SCAN-2026-10-01 row 3): the checkpoint reward behind validator
+  // rewards; PIP-92 raised it 25,212.785 -> 64,500 POL on 1 Oct 03:00 UTC. StakingInfo.sol (maticnetwork/contracts);
+  // topic0 matched against the four logs of 0xa59C…512B over the previous ~14 months.
+  [
+    'staking.checkpoint_reward_updated',
+    'parameters',
+    'high',
+    'The Polygon PoS checkpoint reward was changed (StakingInfo RewardUpdate; new and old reward in POL wei): the pool validators and delegators are paid from per checkpoint.',
+    'event RewardUpdate(uint256 newReward, uint256 oldReward)',
+  ],
+  // Sky Parallelized Allocation System, BeamState (2026-10-05, GAP-SCAN-2026-10-03 row 9): the contract that
+  // says which operator Safe ("cBEAM") may change which Prime Agent's rate limits and controller actions
+  // through the PAS Configurator, without a spell and within the hop / maxChange bounds. Role 1 is held by the
+  // 14-day PAS Timelock (start + every add), role 2 by the Core Council Safe (stop, every removal, and pairing
+  // a registered cBEAM with a controller or rate limits contract immediately). Signatures from the verified
+  // source (BeamState.sol, solc 0.8.24); every topic0 that has fired matched live logs of the Ethereum BeamState
+  // 0x1A18…9E02 (36 logs since 2026-08-11) and the Arbitrum one 0x11CF…EEDa (31 logs, 2026-09-29). Rely / Deny on
+  // it are `auth.rely` / `auth.deny`. Chain-wide check before adding (Etherscan, 90 days, Ethereum / Arbitrum /
+  // Polygon; Blockscout all-time, Base): no other emitter except one Base contract for AddController, so the
+  // describers state only what the signature itself says.
+  [
+    'beam.user_role_set',
+    'access',
+    'high',
+    'A BeamState role was granted to or taken from an address (Sky PAS SetUserRole; role 1 delayed, role 2 immediate).',
+    'event SetUserRole(address indexed who, uint8 indexed role, bool enabled)',
+  ],
+  [
+    'beam.role_action_set',
+    'access',
+    'high',
+    'A BeamState role gained or lost the right to call a function (Sky PAS SetRoleAction; 4-byte selector).',
+    'event SetRoleAction(uint8 indexed role, bytes4 indexed sig, bool enabled)',
+  ],
+  [
+    'beam.cbeam_added',
+    'access',
+    'high',
+    'An operator address (cBEAM) was registered in BeamState (Sky PAS AddCBeam): it can now be paired with controllers and rate limits.',
+    'event AddCBeam(address indexed cBeam)',
+  ],
+  [
+    'beam.cbeam_removed',
+    'access',
+    'info',
+    'An operator address (cBEAM) was deregistered in BeamState (Sky PAS DelCBeam): no new pairings; existing ones stay until unset.',
+    'event DelCBeam(address indexed cBeam)',
+  ],
+  [
+    'beam.cbeam_assigned',
+    'access',
+    'high',
+    'An operator (cBEAM) was paired with a controller or a rate limits contract (Sky PAS SetCBeamForController / SetCBeamForRateLimits): it may now configure it within the bounds.',
+    'event SetCBeamForController(address indexed controller, address indexed cBeam)',
+    'event SetCBeamForRateLimits(address indexed rateLimits_, address indexed cBeam)',
+  ],
+  [
+    'beam.cbeam_unassigned',
+    'access',
+    'info',
+    'An operator (cBEAM) lost its pairing with a controller or a rate limits contract (Sky PAS UnsetCBeamForController / UnsetCBeamForRateLimits).',
+    'event UnsetCBeamForController(address indexed controller, address indexed cBeam)',
+    'event UnsetCBeamForRateLimits(address indexed rateLimits_, address indexed cBeam)',
+  ],
+  [
+    'beam.target_added',
+    'parameters',
+    'info',
+    'A controller or rate limits contract was registered in BeamState (Sky PAS AddController / AddRateLimits).',
+    'event AddController(address indexed controller)',
+    'event AddRateLimits(address indexed rateLimits_)',
+  ],
+  [
+    'beam.target_removed',
+    'parameters',
+    'info',
+    'A controller or rate limits contract was deregistered in BeamState (Sky PAS DelController / DelRateLimits).',
+    'event DelController(address indexed controller)',
+    'event DelRateLimits(address indexed rateLimits_)',
+  ],
+  [
+    'beam.hop_set',
+    'parameters',
+    'high',
+    'The minimum wait between two operator changes of a rate limit was set (Sky PAS SetHop; seconds; the zero address is the default for every rate limits contract).',
+    'event SetHop(address indexed rateLimits_, uint256 value)',
+  ],
+  [
+    'beam.max_change_set',
+    'parameters',
+    'high',
+    'The largest factor by which an operator may raise a rate limit in one change was set (Sky PAS SetMaxChange; 1e18 = 1x; the zero address is the default).',
+    'event SetMaxChange(address indexed rateLimits_, uint256 value)',
+  ],
+  [
+    'beam.stopped',
+    'pause',
+    'high',
+    'BeamState was stopped (Sky PAS Stop): operators cannot change anything through the Configurator until it is started again.',
+    'event Stop()',
+  ],
+  [
+    'beam.started',
+    'pause',
+    'info',
+    'BeamState was started again (Sky PAS Start).',
+    'event Start()',
+  ],
+  [
+    'beam.init_config_added',
+    'parameters',
+    'info',
+    'A default rate limit or a pre-approved controller action was added in BeamState (Sky PAS AddInitRateLimits / AddInitControllerActions): what an operator may initialise without a spell.',
+    'event AddInitRateLimits(bytes32 indexed key, address indexed rateLimits_, uint256 maxAmount, uint256 slope)',
+    'event AddInitControllerActions(bytes32 indexed key, address indexed controller)',
+  ],
+  [
+    'beam.init_config_removed',
+    'parameters',
+    'info',
+    'A default rate limit or a pre-approved controller action was removed in BeamState (Sky PAS DelInitRateLimits / DelInitControllerActions).',
+    'event DelInitRateLimits(bytes32 indexed key, address indexed rateLimits_)',
+    'event DelInitControllerActions(bytes32 indexed key, address indexed controller)',
+  ],
+  // Sky / Spark ALM RateLimits (2026-10-06, GAP-SCAN-2026-10-06 row 7): how much an allocator's controller may
+  // move per key and how fast the allowance refills. On 5 Oct the Grove operator Safe raised three slopes by the
+  // maximum 1.2x step through the PAS Configurator, 65 minutes after we seeded the stack, and left no row. Topic0
+  // matched against 210 logs of seven RateLimits contracts on Ethereum over 30 days (no other emitter; none yet on
+  // Arbitrum, where the 8 October Spark payload sets them). The PAS Configurator's own SetRateLimit restates the
+  // same change and is left out. About seven a day: info, never posted, out of the daily and weekly lead.
+  [
+    'alm.rate_limit_set',
+    'parameters',
+    'info',
+    'A rate limit of a Sky allocator was set (RateLimitDataSet: maximum amount and refill slope per second for one key, in the token\'s base units).',
+    'event RateLimitDataSet(bytes32 indexed key, uint256 maxAmount, uint256 slope, uint256 lastAmount, uint256 lastUpdated)',
+  ],
+  // Across (2026-10-09, GAP-SCAN-2026-10-09 row 8). The HubPool's owner, a 3-of-5 Safe, administers every
+  // SpokePool by relaying calls through the HubPool. On 8 Oct 17:28:23 UTC one transaction relayed
+  // `executeExternalCall(updateHeliosProgramVkey(...))` to nine chains (tx 0x13bbdbe3…f9ae) and we recorded
+  // nothing. Layouts from live logs: the HubPool log has 2 topics and 320 bytes of data; the BNB light client's
+  // `HeliosProgramVkeyUpdated` (tx 0x0a9b0fe3…cef3, 18:06:30 UTC) has 3 topics. SP1Helios source read on
+  // Sourcify (BNB 0x1925…1922, exact match): the key is what `ISP1Verifier.verifyProof` checks every proof of
+  // Ethereum state against, so changing it changes the program the light client trusts. Both keys are scoped
+  // to the seeded HubPool and light client in `scope.ts`.
+  [
+    'across.spoke_admin_call',
+    'governance',
+    'high',
+    'The Across HubPool relayed an admin call from its owner to the SpokePool of one chain (SpokePoolAdminFunctionTriggered): such a call can upgrade, pause or reconfigure that pool.',
+    'event SpokePoolAdminFunctionTriggered(uint256 indexed chainId, bytes message)',
+  ],
+  [
+    'across.helios_vkey_updated',
+    'upgrade',
+    'critical',
+    'The program key of an Across SP1Helios light client was changed (HeliosProgramVkeyUpdated): proofs of Ethereum state are now checked against a different program.',
+    'event HeliosProgramVkeyUpdated(bytes32 indexed oldHeliosProgramVkey, bytes32 indexed newHeliosProgramVkey)',
+  ],
+  // Sky Chief (2026-10-10, GAP-SCAN-2026-10-10 row 7): the executive spell 0x4bdD…297A became the hat on 9 Oct
+  // 19:02:11 UTC (tx 0x70c5b584…ff66, log with 2 topics and no data) and we recorded nothing. `lift(whom)` makes
+  // `whom` the hat when it has more approvals than the current one; the hat is the only account DSPause accepts
+  // a `plot` from (pause.authority() = the chief). Scoped to the chief in `scope.ts`. `info`: the post-worthy
+  // step is the schedule that follows (`dspause.plot`), which carries the ETA.
+  [
+    'chief.hat_lifted',
+    'governance',
+    'info',
+    'A new executive spell became the hat of the Sky Chief (Lift): it now holds the authority to schedule itself in the governance pause.',
+    'event Lift(address indexed hat)',
+  ],
+  // Sky StarGuards (2026-10-11, GAP-SCAN-2026-10-11 row 9): the gate between the Sky core spell and a star's
+  // SubProxy. The core spell calls `plot(payload, codehash)` during its cast (only wards may; the Pause Proxy is
+  // one); from then until `deadline` (maxDelay, 7 days) anyone may call `exec()`, which runs the payload as the
+  // SubProxy. A new `plot` or an authorised `drop()` withdraws the previous payload. Verified source "StarGuard";
+  // layouts from live logs of 28 Sep (Plot: 2 topics, tag and deadline in data; Exec: 2 topics, no data). The
+  // names are short and generic, so the three keys are scoped to the three StarGuards in `scope.ts`.
+  [
+    'starguard.plot',
+    'timelock',
+    'high',
+    "The Sky core spell handed a payload to a star's StarGuard (Plot): anyone can now execute it as that star's SubProxy until the deadline.",
+    'event Plot(address indexed addr, bytes32 tag, uint256 deadline)',
+  ],
+  [
+    'starguard.exec',
+    'timelock',
+    'info',
+    "A payload was executed through a StarGuard as the star's SubProxy (Exec).",
+    'event Exec(address indexed addr)',
+  ],
+  [
+    'starguard.drop',
+    'timelock',
+    'high',
+    'A payload waiting in a StarGuard was withdrawn before it ran (Drop).',
+    'event Drop(address indexed addr)',
+  ],
+  // ZKsync ValidatorTimelock (2026-10-12, MARKET-SCAN-2026-10-12 section 1 row 3): the delay between a batch being
+  // proven and executed on L1, per chain or as the default. On 7 Oct 16:49:59 UTC the Era chain's delay went from
+  // 3 hours to 24 hours (tx 0x91c65b4e…3c97) and we stored nothing; a second chain followed on 9 Oct. Definitions
+  // from the verified implementation 0x556d…ad35 of the seeded timelock; scoped to the two seeded ValidatorTimelocks
+  // in `scope.ts` because other contracts could use the same names.
+  [
+    'zksync.chain_execution_delay_set',
+    'timelock',
+    'high',
+    "The ZKsync ValidatorTimelock changed one chain's execution delay: how long a proven batch waits on L1 before it can be executed.",
+    'event NewChainExecutionDelay(address indexed _chainAddress, uint256 _newExecutionDelay)',
+  ],
+  [
+    'zksync.execution_delay_set',
+    'timelock',
+    'high',
+    'The ZKsync ValidatorTimelock changed its default execution delay: how long a proven batch waits on L1 before it can be executed.',
+    'event NewExecutionDelay(uint256 _newExecutionDelay)',
+  ],
+  // Spark Executor on Arbitrum (2026-10-13): where Spark governance lands on the L2, derived from Aave's bridge
+  // executor. An account with SUBMISSION_ROLE queues a set of calls; from `executionTime` (queue time plus `delay()`,
+  // which is 0 here) until `gracePeriod()` later (7 days) anyone may call `execute(id)`, which makes each call from
+  // the Executor, as a delegatecall when flagged; an account with GUARDIAN_ROLE can cancel a queued set. On 12 Oct
+  // set 8 was queued at 14:15:06 UTC (tx 0x35eaa1da…52b5) and executed at 14:15:11 (tx 0x19f7159d…aeba): we stored
+  // the thirteen role, agent and rate-limit rows the payload caused and nothing about the queue or the execution.
+  // Signatures from the verified source (Sourcify exact match, src/Executor.sol and src/interfaces/IExecutor.sol,
+  // solc 0.8.25). Queued and Executed match those two live logs (2 topics and 608 bytes of data; 3 topics and 128
+  // bytes). ActionsSetCanceled has never fired on this contract (getCurrentState of sets 0 to 8 is Executed, read on
+  // 2026-10-13), so its layout is the source's alone. Aave's own ArbitrumBridgeExecutor (0x7d91…f611, verified)
+  // declares the same three signatures, so the topics are not Spark's alone: the keys are scoped to the one seeded
+  // Executor in `scope.ts`, and another deployment is added there once its source and a live log have been read.
+  [
+    'executor.actions_queued',
+    'timelock',
+    'high',
+    'A set of calls was queued in a governance Executor (ActionsSetQueued): anyone can execute it from its execution time until the grace period ends.',
+    'event ActionsSetQueued(uint256 indexed id, address[] targets, uint256[] values, string[] signatures, bytes[] calldatas, bool[] withDelegatecalls, uint256 executionTime)',
+  ],
+  [
+    'executor.actions_executed',
+    'timelock',
+    'info',
+    'A queued set of calls was executed by a governance Executor (ActionsSetExecuted).',
+    'event ActionsSetExecuted(uint256 indexed id, address indexed initiatorExecution, bytes[] returnedData)',
+  ],
+  [
+    'executor.actions_canceled',
+    'timelock',
+    'high',
+    'A queued set of calls was cancelled in a governance Executor before it ran (ActionsSetCanceled; only a guardian can).',
+    'event ActionsSetCanceled(uint256 indexed id)',
+  ],
+  // Lighter UpgradeGatekeeper (2026-10-16, GAP-SCAN-2026-10-12 row 5, OPEN-THREADS item p): the only way the three
+  // Lighter proxies on Ethereum (Governance, verifier, ZkLighter) change implementation. They are zkSync-Lite style:
+  // `upgradeTarget` writes the ERC-1967 implementation slot and emits nothing, so these six events are the whole
+  // public record of an upgrade. The gatekeeper's master (a Safe 3 of 5) calls `startUpgrade(newTargets)`; the
+  // contract promises a 3-week notice (`approvedUpgradeNoticePeriod`, UPGRADE_NOTICE_PERIOD) before
+  // `startPreparation` can succeed, and its security council (a Safe 4 of 7) may call `cutUpgradeNoticePeriod`,
+  // which sets it to 0 (NoticePeriodChange(0)); every finish or cancel restores 3 weeks (NoticePeriodChange(1814400)).
+  // `getNoticePeriod()` is a pure 0, so the `noticePeriod` argument of NoticePeriodStart is always 0 and is not the
+  // wait. On chain, read 2026-10-16: 77 upgrade rounds since 17 Jan 2025, the notice cut to 0 in all 77, none waited
+  // more than 2 h 24 min; 75 completed (verifier 66 times, rollup contract 22, Governance once), 2 cancelled.
+  // Signatures from the verified source (Sourcify exact match, contracts/proxy/IUpgradeEvents.sol and
+  // contracts/UpgradeableMaster.sol, solc 0.8.25); all six layouts match the gatekeeper's 389 logs. Names come from
+  // the zkSync Lite gatekeeper this one is copied from, so other deployments emit the same topics: the keys are
+  // scoped to the one gatekeeper in `scope.ts`. `notice_period_changed` has a per-value rule in severity.ts.
+  [
+    'lighter.upgrade_started',
+    'upgrade',
+    'high',
+    'An upgrade of Lighter contracts was announced on its UpgradeGatekeeper (NoticePeriodStart): new implementations for the listed proxies, executable after the 3-week notice unless the security council cuts it.',
+    'event NoticePeriodStart(uint256 indexed versionId, address[] newTargets, uint256 noticePeriod)',
+  ],
+  [
+    'lighter.notice_period_changed',
+    'upgrade',
+    'high',
+    "The Lighter UpgradeGatekeeper's upgrade notice period changed (NoticePeriodChange): 0 means the security council cut the 3-week notice of the pending upgrade; 3 weeks is the reset after an upgrade ends.",
+    'event NoticePeriodChange(uint256 newNoticePeriod)',
+  ],
+  [
+    'lighter.upgrade_preparation_started',
+    'upgrade',
+    'info',
+    'A pending Lighter upgrade entered preparation on the UpgradeGatekeeper (PreparationStart): its notice period is over and it can be finished.',
+    'event PreparationStart(uint256 indexed versionId)',
+  ],
+  [
+    'lighter.upgrade_completed',
+    'upgrade',
+    'critical',
+    'Lighter contracts were upgraded through the UpgradeGatekeeper (UpgradeComplete): the listed proxies now run new implementations.',
+    'event UpgradeComplete(uint256 indexed versionId, address[] newTargets)',
+  ],
+  [
+    'lighter.upgrade_canceled',
+    'upgrade',
+    'high',
+    'A pending Lighter upgrade was cancelled on the UpgradeGatekeeper before it ran (UpgradeCancel).',
+    'event UpgradeCancel(uint256 indexed versionId)',
+  ],
+  [
+    'lighter.upgradeable_added',
+    'upgrade',
+    'high',
+    'A contract was put under the Lighter UpgradeGatekeeper (NewUpgradable): its master can now upgrade it.',
+    'event NewUpgradable(uint256 indexed versionId, address indexed upgradeable)',
+  ],
+  // SSV Network (2026-10-16, GAP-SCAN-2026-10-12 row 6, OPEN-THREADS item q): the owner (the DAO multisig) replaces
+  // one of the effective-balance oracles, whose weighted Merkle roots of cluster balances (`commitRoot`, quorum in
+  // bps) decide fees and liquidations. Signature from the verified implementation behind SSVNetwork 0xDD9B…4E1
+  // (Sourcify, contracts/interfaces/ISSVDAO.sol; emitted by modules/SSVDAO.sol `replaceOracle`, which
+  // SSVNetwork.sol gates with onlyOwner). Layout matches the five live logs (4 topics, no data): oracles 1 to 4 set
+  // on 20 Apr 2026 (tx 0xe813aa1a…bc43) and oracle 4 replaced on 11 Oct 2026 11:59:59 UTC (tx 0x121432c5…46c5).
+  // Scoped to SSVNetwork in `scope.ts`.
+  [
+    'ssv.oracle_replaced',
+    'access',
+    'high',
+    'SSV Network replaced one of its effective-balance oracles (OracleReplaced): the accounts whose weighted votes set cluster balances, and so fees and liquidations.',
+    'event OracleReplaced(uint32 indexed oracleId, address indexed oldOracle, address indexed newOracle)',
+  ],
+  // Moonwell TemporalGovernor (2026-10-17, GAP-SCAN-2026-10-17 row 7, OPEN-THREADS item av): Moonwell's OP and Base
+  // deployments are governed through Wormhole; since before 25 Oct 2026 the only trusted sender on both is Moonwell's
+  // governor on Ethereum 0x8769…5838 (allTrustedSenders(2); Moonbeam's list, chain 16, is empty: read 2026-11-02). Anyone hands a passed proposal (a VAA) to the chain's
+  // TemporalGovernor; `queueProposal` logs QueuedTransaction with every call, and after `proposalDelay` (86,400 s on
+  // both, an immutable) `executeProposal` runs them and logs ExecutedTransaction once per call. On 16 Oct 18:20:21 UTC
+  // the OP governor queued five `_setCollateralFactor` cuts (mVELO 55%, mOP 60%, mwrsETH 30%, mcbETH 0, mWBTC 0; tx
+  // 0xbf3cd6f2…a62a) and we stored nothing: the day of notice was invisible. Signatures from the verified source
+  // (Sourcify exact match "TemporalGovernor", src/governance/ITemporalGovernor.sol, OP 0x17C9…aFF3d), layout checked
+  // against that log. Scoped to the two seeded governors in `scope.ts`. `transaction_executed` has a per-call rule in
+  // severity.ts: critical for a known risk / price / code / control call, info for a known routine one (reward
+  // speeds), high when the selector is unknown; the change itself is usually also decoded on the target (the
+  // Comptroller's NewCollateralFactor is `lending.collateral_factor_set`).
+  [
+    'moonwell.transaction_queued',
+    'timelock',
+    'high',
+    'A Moonwell governance proposal arrived through Wormhole and was queued on the TemporalGovernor (QueuedTransaction): its calls run after the proposal delay (1 day).',
+    'event QueuedTransaction(address intendedRecipient, address[] targets, uint256[] values, bytes[] calldatas)',
+  ],
+  [
+    'moonwell.transaction_executed',
+    'timelock',
+    'critical',
+    'The Moonwell TemporalGovernor ran one call of a queued governance proposal (ExecutedTransaction).',
+    'event ExecutedTransaction(address target, uint256 value, bytes data)',
+  ],
+  // Safenet Staking (2026-10-17, GAP-SCAN-2026-10-17 row 5): the SAFE staking contract of Safe's transaction-security
+  // network on Ethereum. Its owner proposes validator registrations / removals, which anyone can execute after
+  // CONFIG_TIME_DELAY; the same delay guards the withdraw delay. On 16 Oct 08:32:35 UTC the SafeDAO Safe moved
+  // ownership to a 1-of-1 Safe and, in the same transaction, proposed removing two validators (tx 0xc62b4a43…b773).
+  // Signatures from the verified source (Sourcify exact match "Staking", solc 0.8.30). The source names the executed
+  // event `ValidatorUpdated` (one per validator), not "ValidatorsUpdated". Scoped to the Staking contract in `scope.ts`.
+  [
+    'safenet.validators_proposed',
+    'access',
+    'high',
+    'Safenet validator registrations or removals were proposed on the Staking contract (ValidatorsProposed): anyone can execute them after the configuration delay.',
+    'event ValidatorsProposed(bytes32 indexed validatorsHash, address[] validator, bool[] isRegistration, uint256 executableAt)',
+  ],
+  [
+    'safenet.validator_updated',
+    'access',
+    'high',
+    'A Safenet validator was registered or removed on the Staking contract (ValidatorUpdated), executing a proposal.',
+    'event ValidatorUpdated(address indexed validator, bool isRegistered)',
+  ],
+  [
+    'safenet.withdraw_delay_proposed',
+    'parameters',
+    'info',
+    'A new withdraw delay for staked SAFE was proposed on the Safenet Staking contract (WithdrawDelayProposed).',
+    'event WithdrawDelayProposed(uint256 currentDelay, uint256 proposedDelay, uint256 executableAt)',
+  ],
+  [
+    'safenet.withdraw_delay_changed',
+    'parameters',
+    'info',
+    'The withdraw delay for staked SAFE changed on the Safenet Staking contract (WithdrawDelayChanged).',
+    'event WithdrawDelayChanged(uint256 oldDelay, uint256 newDelay)',
+  ],
+  // Curve LlamaLend V2 Configurator (2026-10-17, GAP-SCAN-2026-10-16 small): the admin entrypoint that applies
+  // parameter changes to LlamaLend V2 markets (per controller: borrow cap, admin fee share, LM callback, price oracle,
+  // loan / liquidation discounts, monetary policy, AMM fee, per-market admin). Signatures from the verified source
+  // (Sourcify exact match "Configurator", Vyper 0.4.3, curve_stablecoin/interfaces/IConfigurator.vyi). Generic names:
+  // scoped to the Configurator 0x6065…49bc in `scope.ts`.
+  [
+    'llamalend.borrow_cap_set',
+    'parameters',
+    'high',
+    'A Curve LlamaLend market borrow cap was set through the Configurator (SetBorrowCap).',
+    'event SetBorrowCap(address indexed controller, uint256 borrow_cap)',
+  ],
+  [
+    'llamalend.admin_percentage_set',
+    'parameters',
+    'info',
+    "A Curve LlamaLend market's admin fee share was set through the Configurator (SetAdminPercentage).",
+    'event SetAdminPercentage(address indexed controller, uint256 admin_percentage)',
+  ],
+  [
+    'llamalend.callback_set',
+    'parameters',
+    'high',
+    "A Curve LlamaLend market's liquidity-mining callback was set through the Configurator (SetCallback): the contract every position change calls.",
+    'event SetCallback(address indexed controller, address callback)',
+  ],
+  [
+    'llamalend.price_oracle_set',
+    'parameters',
+    'critical',
+    "A Curve LlamaLend market's price oracle was replaced through the Configurator (SetPriceOracle).",
+    'event SetPriceOracle(address indexed controller, address price_oracle)',
+  ],
+  [
+    'llamalend.borrowing_discounts_set',
+    'parameters',
+    'high',
+    "A Curve LlamaLend market's loan and liquidation discounts (its maximum LTV) were set through the Configurator (SetBorrowingDiscounts).",
+    'event SetBorrowingDiscounts(address indexed controller, uint256 loan_discount, uint256 liquidation_discount)',
+  ],
+  [
+    'llamalend.monetary_policy_set',
+    'parameters',
+    'high',
+    "A Curve LlamaLend market's monetary policy (rate model) was replaced through the Configurator (SetMonetaryPolicy).",
+    'event SetMonetaryPolicy(address indexed controller, address monetary_policy)',
+  ],
+  [
+    'llamalend.amm_fee_set',
+    'parameters',
+    'info',
+    "A Curve LlamaLend market's AMM fee was set through the Configurator (SetAmmFee).",
+    'event SetAmmFee(address indexed controller, uint256 fee)',
+  ],
+  [
+    'llamalend.view_set',
+    'parameters',
+    'info',
+    "A Curve LlamaLend market's view contract was replaced through the Configurator (SetView).",
+    // The source names the argument `view`, a protected Solidity word the ABI parser refuses; the name does not enter topic0.
+    'event SetView(address indexed controller, address view_address)',
+  ],
+  [
+    'llamalend.custom_admin_set',
+    'access',
+    'high',
+    'A per-market admin was set on the Curve LlamaLend Configurator (SetCustomAdmin): it can change that market alongside the default admin.',
+    'event SetCustomAdmin(address indexed controller, address admin)',
+  ],
+  [
+    'llamalend.default_admin_set',
+    'ownership',
+    'critical',
+    'The default admin (owner) of the Curve LlamaLend Configurator changed (SetDefaultAdmin): it can change every market.',
+    'event SetDefaultAdmin(address new_default_admin)',
+  ],
+  // Curve GaugeController (2026-10-17, GAP-SCAN-2026-10-16 small): a gauge was added by the Ownership DAO, so CRV
+  // emissions can be voted to it. Signature from the verified source (Blockscout, Vyper 0.2.4, `event NewGauge`).
+  // Scoped to the GaugeController 0x2F50…46bb in `scope.ts`.
+  [
+    'curve.gauge_added',
+    'governance',
+    'info',
+    'A gauge was added to the Curve GaugeController (NewGauge): veCRV holders can now vote CRV emissions to it.',
+    'event NewGauge(address addr, int128 gauge_type, uint256 weight)',
+  ],
+  // StarkWare Proxy (2026-10-19, gap scans ar / az): the upgrade lifecycle of the twelve Starknet L1 proxies we seed
+  // (core contract, SHARP verifier, StarkGate manager / registry and bridges). The governor adds an implementation
+  // (ImplementationAdded, with its initializer and whether it finalizes), it becomes activatable after the proxy's
+  // upgrade delay, and upgradeTo emits ImplementationUpgraded; a pending one can be removed, and a finalized proxy
+  // can never be upgraded again. On 14 Oct 2026 11:07:35 UTC the 9-of-12 Starknet Security Council added and
+  // activated 0x7335…5c99 on the core contract in one transaction (tx 0x69e217f1…5ee14, block 26,190,337, logs 1376
+  // and 1377) and we posted nothing: these events were not decoded. Signatures from the verified source (Sourcify,
+  // "Proxy", Proxy.sol). Every StarkEx deployment (dYdX v3, Immutable X, ...) uses the same Proxy, so the keys are
+  // scoped to the Starknet proxies in `scope.ts`.
+  [
+    'starkware.implementation_added',
+    'upgrade',
+    'high',
+    'A new implementation was added to a StarkWare proxy (ImplementationAdded): it can be activated after the proxy upgrade delay.',
+    'event ImplementationAdded(address indexed implementation, bytes initializer, bool finalize)',
+  ],
+  [
+    'starkware.implementation_upgraded',
+    'upgrade',
+    'critical',
+    'A StarkWare proxy was upgraded to a new implementation (ImplementationUpgraded).',
+    'event ImplementationUpgraded(address indexed implementation, bytes initializer)',
+  ],
+  [
+    'starkware.implementation_removed',
+    'upgrade',
+    'info',
+    'A pending implementation was removed from a StarkWare proxy before activation (ImplementationRemoved).',
+    'event ImplementationRemoved(address indexed implementation, bytes initializer, bool finalize)',
+  ],
+  [
+    'starkware.implementation_finalized',
+    'upgrade',
+    'high',
+    'A StarkWare proxy was finalized (FinalizedImplementation): its implementation can no longer be upgraded.',
+    'event FinalizedImplementation(address indexed implementation)',
+  ],
+  // Lido Dual Governance (2026-10-19, MARKET-SCAN-2026-10-19 row 3): every Lido DAO execution goes from the Aragon
+  // Voting through DualGovernance into the EmergencyProtectedTimelock (submit, 3-day after-submit delay, schedule,
+  // 1-day after-schedule delay, execute through the Admin Executor); stETH holders can delay or rage-quit through the
+  // veto escrow. Vote 206 (the MetaMask operator's target limit to 0) executes this way. Signatures from the verified
+  // sources (Sourcify exact match "EmergencyProtectedTimelock", "DualGovernance", "TimelockedGovernance"), layouts
+  // checked against live logs (proposal 14: tx 0xcb2cc180…e76c, 0xad6431e0…b216; launch: tx 0x08648c94…3b8d,
+  // 0x39223f9e…a5a). The timelock's ProposalExecuted(uint256 indexed) already decodes as `governor.proposal_executed`.
+  // Generic names (GovernanceSet, ProposalScheduled ...): scoped to the three contracts in `scope.ts`.
+  [
+    'dualgov.timelock_proposal_submitted',
+    'governance',
+    'high',
+    'A proposal was submitted to the Lido Dual Governance timelock (ProposalSubmitted): it can be scheduled after the after-submit delay unless stETH holders veto.',
+    'event ProposalSubmitted(uint256 indexed id, address indexed executor, (address target, uint96 value, bytes payload)[] calls)',
+  ],
+  [
+    'dualgov.proposal_scheduled',
+    'governance',
+    'info',
+    'A Lido Dual Governance proposal was scheduled in the timelock (ProposalScheduled): it can execute after the after-schedule delay.',
+    'event ProposalScheduled(uint256 indexed id)',
+  ],
+  [
+    'dualgov.proposals_cancelled',
+    'governance',
+    'high',
+    'Every Lido Dual Governance proposal up to an id that was not executed yet was cancelled (ProposalsCancelledTill).',
+    'event ProposalsCancelledTill(uint256 proposalId)',
+  ],
+  [
+    'dualgov.emergency_mode_activated',
+    'governance',
+    'critical',
+    'Emergency mode was activated on the Lido Dual Governance timelock (EmergencyModeActivated): only the emergency execution committee can execute proposals.',
+    'event EmergencyModeActivated()',
+  ],
+  [
+    'dualgov.emergency_mode_deactivated',
+    'governance',
+    'high',
+    'Emergency mode ended on the Lido Dual Governance timelock (EmergencyModeDeactivated).',
+    'event EmergencyModeDeactivated()',
+  ],
+  [
+    'dualgov.governance_set',
+    'ownership',
+    'critical',
+    'The governance contract that may submit to the Lido Dual Governance timelock was replaced (GovernanceSet).',
+    'event GovernanceSet(address newGovernance)',
+  ],
+  [
+    'dualgov.admin_executor_set',
+    'ownership',
+    'critical',
+    'The admin executor of the Lido Dual Governance timelock was replaced (AdminExecutorSet).',
+    'event AdminExecutorSet(address newAdminExecutor)',
+  ],
+  [
+    'dualgov.emergency_governance_set',
+    'access',
+    'critical',
+    'The emergency governance of the Lido Dual Governance timelock was replaced (EmergencyGovernanceSet).',
+    'event EmergencyGovernanceSet(address newEmergencyGovernance)',
+  ],
+  [
+    'dualgov.emergency_activation_committee_set',
+    'access',
+    'critical',
+    'The emergency activation committee of the Lido Dual Governance timelock was replaced (EmergencyActivationCommitteeSet).',
+    'event EmergencyActivationCommitteeSet(address newActivationCommittee)',
+  ],
+  [
+    'dualgov.emergency_execution_committee_set',
+    'access',
+    'critical',
+    'The emergency execution committee of the Lido Dual Governance timelock was replaced (EmergencyExecutionCommitteeSet).',
+    'event EmergencyExecutionCommitteeSet(address newExecutionCommittee)',
+  ],
+  [
+    'dualgov.after_submit_delay_set',
+    'timelock',
+    'critical',
+    'The after-submit delay of the Lido Dual Governance timelock changed (AfterSubmitDelaySet).',
+    'event AfterSubmitDelaySet(uint32 newAfterSubmitDelay)',
+  ],
+  [
+    'dualgov.after_schedule_delay_set',
+    'timelock',
+    'critical',
+    'The after-schedule delay of the Lido Dual Governance timelock changed (AfterScheduleDelaySet).',
+    'event AfterScheduleDelaySet(uint32 newAfterScheduleDelay)',
+  ],
+  [
+    'dualgov.emergency_mode_duration_set',
+    'parameters',
+    'high',
+    'The emergency mode duration of the Lido Dual Governance timelock changed (EmergencyModeDurationSet).',
+    'event EmergencyModeDurationSet(uint32 newEmergencyModeDuration)',
+  ],
+  [
+    'dualgov.emergency_protection_end_set',
+    'parameters',
+    'high',
+    'The end date of emergency protection on the Lido Dual Governance timelock changed (EmergencyProtectionEndDateSet).',
+    'event EmergencyProtectionEndDateSet(uint40 newEmergencyProtectionEndDate)',
+  ],
+  [
+    'dualgov.state_changed',
+    'governance',
+    'high',
+    'Lido Dual Governance changed state (DualGovernanceStateChanged): Normal, Veto Signalling, Veto Signalling Deactivation, Veto Cooldown or Rage Quit.',
+    'event DualGovernanceStateChanged(uint8 indexed from, uint8 indexed to, (uint8 state, uint40 enteredAt, uint40 vetoSignallingActivatedAt, address signallingEscrow, uint8 rageQuitRound, uint40 vetoSignallingReactivationTime, uint40 normalOrVetoCooldownExitedAt, address rageQuitEscrow, address configProvider) context)',
+  ],
+  [
+    'dualgov.proposal_submitted',
+    'governance',
+    'info',
+    'A proposal with its description was submitted through Lido Dual Governance (ProposalSubmitted with metadata).',
+    'event ProposalSubmitted(address indexed proposerAccount, uint256 indexed proposalId, string metadata)',
+  ],
+  [
+    'dualgov.proposer_registered',
+    'access',
+    'critical',
+    'A proposer was registered on Lido Dual Governance (ProposerRegistered): it can submit proposals executed by its executor.',
+    'event ProposerRegistered(address indexed proposerAccount, address indexed executor)',
+  ],
+  [
+    'dualgov.proposer_unregistered',
+    'access',
+    'critical',
+    'A proposer was removed from Lido Dual Governance (ProposerUnregistered).',
+    'event ProposerUnregistered(address indexed proposerAccount, address indexed executor)',
+  ],
+  [
+    'dualgov.proposer_executor_set',
+    'access',
+    'critical',
+    "A Lido Dual Governance proposer's executor was changed (ProposerExecutorSet).",
+    'event ProposerExecutorSet(address indexed proposerAccount, address indexed executor)',
+  ],
+  [
+    'dualgov.config_provider_set',
+    'parameters',
+    'critical',
+    'The configuration provider (veto thresholds and durations) of Lido Dual Governance was replaced (ConfigProviderSet).',
+    'event ConfigProviderSet(address newConfigProvider)',
+  ],
+  [
+    'dualgov.tiebreaker_committee_set',
+    'access',
+    'critical',
+    'The tiebreaker committee of Lido Dual Governance was replaced (TiebreakerCommitteeSet).',
+    'event TiebreakerCommitteeSet(address newTiebreakerCommittee)',
+  ],
+  [
+    'dualgov.reseal_committee_set',
+    'access',
+    'critical',
+    'The reseal committee of Lido Dual Governance was replaced (ResealCommitteeSet).',
+    'event ResealCommitteeSet(address resealCommittee)',
+  ],
+  [
+    'dualgov.proposals_canceller_set',
+    'access',
+    'critical',
+    'The account allowed to cancel all pending Lido Dual Governance proposals was replaced (ProposalsCancellerSet).',
+    'event ProposalsCancellerSet(address proposalsCanceller)',
+  ],
+  // Aave Delivery Infrastructure (a.DI) CrossChainController (2026-10-19, MARKET-SCAN-2026-10-19 row 5): the contract
+  // that forwards Aave governance (and Lido's BNB governance, in Lido's own deployment) across chains through several
+  // bridge adapters and accepts a message once enough adapters confirmed it. Which adapters it trusts, how many
+  // confirmations it needs and who may send are its control surface; Lido's thread 11980 proposes moving the BNB side
+  // from 3 of 4 to 2 of 4. Signatures from the verified implementations (Sourcify: CrossChainControllerUpgradeRev3,
+  // CrossChainControllerWithEmergencyModeUpgradeRev3, Lido's CrossChainController; identical across the three).
+  // SenderUpdated and BridgeAdapterUpdated checked against Lido's Ethereum controller's live logs (tx 0xd2852343…048a,
+  // 0x5af36801…14d5). GuardianUpdated is `ownable.guardian_updated`. Scoped to the seeded controllers in `scope.ts`.
+  [
+    'adi.receiver_adapter_updated',
+    'governance',
+    'critical',
+    'A bridge adapter was allowed or disallowed to deliver messages from a chain to an a.DI CrossChainController (ReceiverBridgeAdaptersUpdated).',
+    'event ReceiverBridgeAdaptersUpdated(address indexed bridgeAdapter, bool indexed allowed, uint256 indexed chainId)',
+  ],
+  [
+    'adi.sender_adapter_updated',
+    'governance',
+    'high',
+    'A bridge adapter used to forward messages to a chain was enabled or disabled on an a.DI CrossChainController (BridgeAdapterUpdated).',
+    'event BridgeAdapterUpdated(uint256 indexed destinationChainId, address indexed bridgeAdapter, address destinationBridgeAdapter, bool indexed allowed)',
+  ],
+  [
+    'adi.confirmations_updated',
+    'governance',
+    'critical',
+    'The number of bridge confirmations an a.DI CrossChainController requires for messages from a chain changed (ConfirmationsUpdated).',
+    'event ConfirmationsUpdated(uint8 newConfirmations, uint256 indexed chainId)',
+  ],
+  [
+    'adi.sender_updated',
+    'access',
+    'critical',
+    'An address was approved or removed as a sender on an a.DI CrossChainController (SenderUpdated): approved senders can forward messages to other chains.',
+    'event SenderUpdated(address indexed sender, bool indexed isApproved)',
+  ],
+  // Swell AccessControlManager (2026-10-23, GAP-SCAN-2026-10-22 row 1): the one contract swETH and rswETH (and their
+  // deposit managers, node operator registries and exit contracts) ask whether a method group is paused. PAUSER
+  // pauses, UNPAUSER unpauses; each flag has its own event carrying the new status, and `lockdown()` emits all four
+  // (true) plus `Lockdown()`, so `Lockdown()` itself is not watched. On 22 Oct 04:35:47 UTC the 1-of-5 pauser Safe
+  // paused the bot methods (repricing) on both managers after the repricing key was compromised (tx 0xfe9990d4…383f,
+  // logs 357 / 358); on 23 Oct 06:04:47 it paused core methods (deposits) and withdrawals too (tx 0x4269cab2…dcdc).
+  // Signatures from the verified implementations (Sourcify exact match "AccessControlManager", 0xBB7B…3E64 for swETH,
+  // 0x4195…BC56 for rswETH) and SwellNetwork/v3-core-public IAccessControlManager.sol (lst and lrt). A pause that
+  // stops withdrawals is critical; deposits, bot and operator methods high; an unpause is info (severity.ts).
+  // Generic names: scoped to the two seeded managers in `scope.ts`.
+  [
+    'swell.bot_methods_paused',
+    'pause',
+    'high',
+    'The bot methods (repricing, validator setup) of a Swell AccessControlManager were paused or unpaused (BotMethodsPause).',
+    'event BotMethodsPause(bool newPausedStatus)',
+  ],
+  [
+    'swell.core_methods_paused',
+    'pause',
+    'high',
+    'The core methods (deposits) of a Swell AccessControlManager were paused or unpaused (CoreMethodsPause).',
+    'event CoreMethodsPause(bool newPausedStatus)',
+  ],
+  [
+    'swell.operator_methods_paused',
+    'pause',
+    'high',
+    'The node operator methods of a Swell AccessControlManager were paused or unpaused (OperatorMethodsPause).',
+    'event OperatorMethodsPause(bool newPausedStatus)',
+  ],
+  [
+    'swell.withdrawals_paused',
+    'pause',
+    'critical',
+    'Withdrawals governed by a Swell AccessControlManager were paused or unpaused (WithdrawalsPause).',
+    'event WithdrawalsPause(bool newPausedStatus)',
+  ],
+  // Sky Prime Agent "AdministeredAgent" (2026-10-05, GAP-SCAN-2026-10-05): the account a Diamond PAU acts
+  // through. An admin can do everything; a grantor adds actors, a revoker removes them, and an actor can make
+  // the agent call any target (`call` / `batchCall` / `sendValue`). The 8 October Spark payload on Arbitrum
+  // makes four of these calls. Signatures from the verified source (pau-administered-agent, solc 0.8.34); the
+  // five that have fired match live logs of ten agents (Ethereum x9, Arbitrum 0x0745…46C6). AdminAdded(account,
+  // caller) is also emitted by unrelated contracts (11 on Ethereum, 22 on Base), so the describers say only
+  // what the signature says.
+  [
+    'agent.admin_added',
+    'access',
+    'critical',
+    'An admin was added (AdminAdded(account, caller); on a Sky Prime Agent an admin can add and remove every other role).',
+    'event AdminAdded(address indexed account, address indexed caller)',
+  ],
+  [
+    'agent.admin_removed',
+    'access',
+    'high',
+    'An admin was removed (AdminRemoved(account, caller)).',
+    'event AdminRemoved(address indexed account, address indexed caller)',
+  ],
+  [
+    'agent.actor_added',
+    'access',
+    'high',
+    'An actor was added to a Sky Prime Agent (ActorAdded): it can make the agent call any contract.',
+    'event ActorAdded(address indexed account, address indexed caller)',
+  ],
+  [
+    'agent.actor_removed',
+    'access',
+    'info',
+    'An actor was removed from a Sky Prime Agent (ActorRemoved).',
+    'event ActorRemoved(address indexed account, address indexed caller)',
+  ],
+  [
+    'agent.grantor_added',
+    'access',
+    'high',
+    'A grantor was added to a Sky Prime Agent (GrantorAdded): it can add actors.',
+    'event GrantorAdded(address indexed account, address indexed caller)',
+  ],
+  [
+    'agent.grantor_removed',
+    'access',
+    'info',
+    'A grantor was removed from a Sky Prime Agent (GrantorRemoved).',
+    'event GrantorRemoved(address indexed account, address indexed caller)',
+  ],
+  [
+    'agent.revoker_added',
+    'access',
+    'high',
+    'A revoker was added to a Sky Prime Agent (RevokerAdded): it can remove actors.',
+    'event RevokerAdded(address indexed account, address indexed caller)',
+  ],
+  [
+    'agent.revoker_removed',
+    'access',
+    'high',
+    'A revoker was removed from a Sky Prime Agent (RevokerRemoved): one fewer party that can cut an actor off.',
+    'event RevokerRemoved(address indexed account, address indexed caller)',
+  ],
   // OP Stack L1 (op-contracts/v1.8.0). SystemConfig.UpdateType: 0 BATCHER, 1 FEE_SCALARS, 2 GAS_LIMIT,
-  // 3 UNSAFE_BLOCK_SIGNER, 4 EIP_1559_PARAMS; SuperchainConfig.UpdateType: 0 GUARDIAN. Two signatures,
-  // one key (the describers branch on the presence of `version`).
+  // 3 UNSAFE_BLOCK_SIGNER, 4 EIP_1559_PARAMS (later 5 OPERATOR_FEE_PARAMS, 6 MIN_BASE_FEE); SuperchainConfig.UpdateType:
+  // 0 GUARDIAN. Two signatures, one key (the describers branch on the presence of `version`).
+  // `critical` is the ceiling since 2026-10-14: severity.ts stores SystemConfig types other than 0 and 3 as
+  // `info` (a minimum-base-fee change on Soneium, 13 Oct, was treated as critical everywhere).
   [
     'rollup.config_updated',
     'parameters',
@@ -2383,6 +3402,46 @@ const SPECS: readonly Spec[] = [
     'The executor and delay of one access level of an Aave Governance V3 PayloadsController were set (ExecutorSet).',
     'event ExecutorSet(uint8 indexed accessLevel, address indexed executor, uint40 delay)',
   ],
+  // ---- Venus Institutional Fixed Rate Vaults (2026-11-01) ----
+  // VIP-674 (executed 1 Nov 10:07:28 UTC, BNB tx 0xf5d5cc59…87e1) created the first vault and added it to the U Hub's
+  // FRV source; both logs (VaultCreated, ResourceAdded) were not decoded. Signatures from the verified sources
+  // (Etherscan v2 getabi): InstitutionalVaultController implementation 0xbd9d…360f and the FRV source beacon
+  // implementation 0x72d1…4502. Names are generic, so `venus.vault.` / `venus.frv.` are scoped in `scope.ts`.
+  ['venus.vault.created', 'parameters', 'high', 'Venus created an institutional fixed-rate vault for an institution (VaultCreated).', 'event VaultCreated(address indexed vault, address indexed institution)'],
+  ['venus.vault.implementation_updated', 'upgrade', 'critical', 'The implementation every new Venus institutional vault is cloned from was replaced (VaultImplementationUpdated).', 'event VaultImplementationUpdated(address indexed oldImpl, address indexed newImpl)'],
+  ['venus.vault.oracle_updated', 'parameters', 'critical', 'The price oracle of the Venus institutional vault controller was replaced (OracleUpdated).', 'event OracleUpdated(address indexed oldOracle, address indexed newOracle)'],
+  ['venus.vault.liquidation_adapter_updated', 'parameters', 'high', 'The liquidation adapter of the Venus institutional vault controller was replaced (LiquidationAdapterUpdated).', 'event LiquidationAdapterUpdated(address indexed oldAdapter, address indexed newAdapter)'],
+  ['venus.vault.comptroller_updated', 'parameters', 'high', 'The comptroller of the Venus institutional vault controller was replaced (ComptrollerUpdated).', 'event ComptrollerUpdated(address indexed oldComptroller, address indexed newComptroller)'],
+  ['venus.vault.treasury_updated', 'parameters', 'high', 'The treasury of the Venus institutional vault controller was changed (TreasuryUpdated).', 'event TreasuryUpdated(address indexed oldTreasury, address indexed newTreasury)'],
+  ['venus.vault.liquidation_threshold_updated', 'parameters', 'high', 'The liquidation threshold of one Venus institutional vault was changed (LiquidationThresholdUpdated).', 'event LiquidationThresholdUpdated(address indexed vault, uint256 newLT)'],
+  ['venus.vault.liquidation_incentive_updated', 'parameters', 'info', 'The liquidation incentive of one Venus institutional vault was changed (LiquidationIncentiveUpdated).', 'event LiquidationIncentiveUpdated(address indexed vault, uint256 newLI)'],
+  ['venus.frv.resource_added', 'parameters', 'high', 'A fixed-rate vault was added to a Venus FRV source, so U Hub liquidity can be routed to it (ResourceAdded).', 'event ResourceAdded(address indexed resource, address indexed adapter)'],
+  ['venus.frv.resource_removed', 'parameters', 'high', 'A fixed-rate vault was removed from a Venus FRV source (ResourceRemoved).', 'event ResourceRemoved(address indexed resource)'],
+  ['venus.frv.resource_force_removed', 'parameters', 'high', 'A fixed-rate vault was force-removed from a Venus FRV source, leaving its shares orphaned (ResourceForceRemoved).', 'event ResourceForceRemoved(address indexed resource, uint256 orphanedShares)'],
+  ['venus.frv.resource_adapter_updated', 'parameters', 'high', 'The adapter of one fixed-rate vault in a Venus FRV source was replaced (ResourceAdapterUpdated).', 'event ResourceAdapterUpdated(address indexed resource, address indexed oldAdapter, address indexed newAdapter)'],
+  // ---- ZKsync ProtocolUpgradeHandler and GovernanceUpgradeTimers (2026-11-02, queue item dl) ----
+  // Signatures from the verified PUH implementation 0x76c4…3811 and the Era timer 0x8dad…cdc3 (Etherscan v2 getabi), matched
+  // against the PUH's own logs (UpgradeStarted 0x71a79729, UpgradeApprovedBySecurityCouncil 0x4ea0d7cd, UpgradeExecuted
+  // 0xf6224a99, EmergencyUpgradeExecuted 0x39f6aead, Unfreeze 0x2f05ba71). Generic names, so `puh.` / `upgradetimer.` are
+  // scoped in `scope.ts`. The proposal tuple is compacted in decode.ts (`compactPuhProposal`).
+  ['puh.upgrade_started', 'upgrade', 'high', 'A ZKsync protocol upgrade proposal reached the L1 ProtocolUpgradeHandler (UpgradeStarted): the legal veto window starts, then the Security Council or the Guardians must approve it.', 'event UpgradeStarted(bytes32 indexed _id, ((address target, uint256 value, bytes data)[] calls, address executor, bytes32 salt) _proposal)'],
+  ['puh.upgrade_legal_veto_extended', 'governance', 'info', 'The legal veto window of a pending ZKsync protocol upgrade was extended (UpgradeLegalVetoExtended).', 'event UpgradeLegalVetoExtended(bytes32 indexed _id)'],
+  ['puh.upgrade_approved_by_guardians', 'governance', 'high', 'The ZKsync Guardians approved a pending protocol upgrade (UpgradeApprovedByGuardians).', 'event UpgradeApprovedByGuardians(bytes32 indexed _id)'],
+  ['puh.upgrade_approved_by_security_council', 'governance', 'high', 'The ZKsync Security Council approved a pending protocol upgrade (UpgradeApprovedBySecurityCouncil): it can be executed after the execution delay.', 'event UpgradeApprovedBySecurityCouncil(bytes32 indexed _id)'],
+  ['puh.upgrade_executed', 'upgrade', 'critical', 'A ZKsync protocol upgrade was executed through the L1 ProtocolUpgradeHandler (UpgradeExecuted).', 'event UpgradeExecuted(bytes32 indexed _id)'],
+  ['puh.emergency_upgrade_executed', 'upgrade', 'critical', 'The ZKsync Emergency Upgrade Board executed an upgrade without the governance delays (EmergencyUpgradeExecuted).', 'event EmergencyUpgradeExecuted(bytes32 indexed _id)'],
+  ['puh.security_council_changed', 'access', 'critical', 'The ZKsync Security Council address in the ProtocolUpgradeHandler was replaced (ChangeSecurityCouncil).', 'event ChangeSecurityCouncil(address indexed _securityCouncilBefore, address indexed _securityCouncilAfter)'],
+  ['puh.guardians_changed', 'access', 'critical', 'The ZKsync Guardians address in the ProtocolUpgradeHandler was replaced (ChangeGuardians).', 'event ChangeGuardians(address indexed _guardiansBefore, address indexed _guardiansAfter)'],
+  ['puh.emergency_upgrade_board_changed', 'access', 'critical', 'The ZKsync Emergency Upgrade Board address in the ProtocolUpgradeHandler was replaced (ChangeEmergencyUpgradeBoard).', 'event ChangeEmergencyUpgradeBoard(address indexed _emergencyUpgradeBoardBefore, address indexed _emergencyUpgradeBoardAfter)'],
+  ['puh.soft_freeze', 'pause', 'critical', 'The ZKsync Security Council soft-froze the protocol (SoftFreeze): chains are paused until the given time.', 'event SoftFreeze(uint256 _protocolFrozenUntil)'],
+  ['puh.hard_freeze', 'pause', 'critical', 'The ZKsync Security Council hard-froze the protocol (HardFreeze): chains are paused until the given time.', 'event HardFreeze(uint256 _protocolFrozenUntil)'],
+  ['puh.unfreeze', 'pause', 'high', 'The ZKsync protocol freeze was lifted (Unfreeze).', 'event Unfreeze()'],
+  ['puh.reinforce_freeze', 'pause', 'high', 'The ZKsync ProtocolUpgradeHandler re-applied the freeze to every chain (ReinforceFreeze).', 'event ReinforceFreeze()'],
+  ['puh.reinforce_unfreeze', 'pause', 'info', 'The ZKsync ProtocolUpgradeHandler re-applied the unfreeze to every chain (ReinforceUnfreeze).', 'event ReinforceUnfreeze()'],
+  ['puh.reinforce_freeze_one_chain', 'pause', 'high', 'The ZKsync ProtocolUpgradeHandler re-applied the freeze to one chain (ReinforceFreezeOneChain).', 'event ReinforceFreezeOneChain(uint256 _chainId)'],
+  ['puh.reinforce_unfreeze_one_chain', 'pause', 'info', 'The ZKsync ProtocolUpgradeHandler re-applied the unfreeze to one chain (ReinforceUnfreezeOneChain).', 'event ReinforceUnfreezeOneChain(uint256 _chainId)'],
+  ['upgradetimer.started', 'timelock', 'high', 'A ZKsync GovernanceUpgradeTimer was started (TimerStarted): the upgrade stage that checks it cannot run before the deadline, and must run before the max deadline.', 'event TimerStarted(uint256 deadline, uint256 maxDeadline)'],
+  ['upgradetimer.deadline_changed', 'timelock', 'high', 'The deadline of a ZKsync GovernanceUpgradeTimer was changed (DeadlineChanged).', 'event DeadlineChanged(uint256 newDeadline)'],
 ];
 
 function buildEvents(specs: readonly Spec[]): WatchedEvent[] {
@@ -2409,7 +3468,64 @@ function buildEvents(specs: readonly Spec[]): WatchedEvent[] {
   return out;
 }
 
-export const EVENTS: readonly WatchedEvent[] = Object.freeze(buildEvents(SPECS));
+/** `LogNote` of DSNote as DSPause emits it: `emit LogNote(msg.sig, msg.sender, foo, bar, wad, msg.data)`, anonymous. */
+const LOG_NOTE: AbiEvent = {
+  type: 'event',
+  name: 'LogNote',
+  anonymous: true,
+  inputs: [
+    { name: 'sig', type: 'bytes4', indexed: true },
+    { name: 'guy', type: 'address', indexed: true },
+    { name: 'foo', type: 'bytes32', indexed: true },
+    { name: 'bar', type: 'bytes32', indexed: true },
+    { name: 'wad', type: 'uint256', indexed: false },
+    { name: 'fax', type: 'bytes', indexed: false },
+  ],
+};
+
+/**
+ * [key, category, severity, description, function signature]. DSPause, the governance delay of Sky / MakerDAO
+ * (2026-10-10): a spell is scheduled with `plot`, runs with `exec` after `delay()` (2 days) and can be withdrawn
+ * with `drop`. None of them emits a named event, only the anonymous DSNote record. Read from the live log of
+ * tx 0x83e45403…6a61 (9 Oct 19:02:47 UTC): topics [selector padded, caller, usr, tag], data = abi.encode(wad,
+ * msg.data). The selector as "topic0" is shared with any other DSNote contract that has a function of the same
+ * signature, so the three keys are scoped to the one DSPause in `scope.ts`.
+ */
+type NoteSpec = readonly [string, Category, Severity, string, string];
+
+const NOTE_SPECS: readonly NoteSpec[] = [
+  [
+    'dspause.plot',
+    'timelock',
+    'high',
+    'An executive spell was scheduled in the Sky / MakerDAO governance pause (DSPause plot): it can be executed once the delay has passed.',
+    'function plot(address usr, bytes32 tag, bytes fax, uint256 eta)',
+  ],
+  [
+    'dspause.exec',
+    'timelock',
+    'info',
+    'A scheduled executive spell was executed through the Sky / MakerDAO governance pause (DSPause exec).',
+    'function exec(address usr, bytes32 tag, bytes fax, uint256 eta)',
+  ],
+  [
+    'dspause.drop',
+    'timelock',
+    'high',
+    'A scheduled executive spell was withdrawn from the Sky / MakerDAO governance pause before it ran (DSPause drop).',
+    'function drop(address usr, bytes32 tag, bytes fax, uint256 eta)',
+  ],
+];
+
+function buildNotes(specs: readonly NoteSpec[]): WatchedEvent[] {
+  return specs.map(([key, category, severity, description, signature]) => {
+    const note = parseAbiItem(signature) as AbiFunction;
+    if (note.type !== 'function') throw new Error(`Signature for "${key}" is not a function: ${signature}`);
+    return { key, category, severity, abi: LOG_NOTE, topic0: pad(toFunctionSelector(note), { dir: 'right', size: 32 }), description, note };
+  });
+}
+
+export const EVENTS: readonly WatchedEvent[] = Object.freeze([...buildEvents(SPECS), ...buildNotes(NOTE_SPECS)]);
 
 function buildByTopic0(events: readonly WatchedEvent[]): ReadonlyMap<Hex, readonly WatchedEvent[]> {
   const map = new Map<Hex, WatchedEvent[]>();

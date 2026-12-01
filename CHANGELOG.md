@@ -3,6 +3,39 @@
 All notable changes to this package are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow semver.
 
+## [0.5.0] - 2026-12-01
+
+Two months of the catalogue used in production since 0.4.0: 141 more keys (279 → 420) and 173 more
+signatures (330 → 503). Every new topic0 is re-derived in the tests; the families that share a name with
+unrelated contracts are tied to their emitters (`src/scope.ts`), so a log from anywhere else decodes to nothing.
+
+### Added
+
+- Emitter scopes (`src/scope.ts`): keys whose name belongs to one contract family (Sky BeamState
+  `Start()` / `Stop()`, the ZKsync delay setters and others) decode only from that family's addresses.
+- Per-log severity rules (`src/severity.ts`): a few keys cover changes of very different weight; the
+  rule lowers the registry severity for the arguments that do not deserve it.
+- Lido: node operator keys, the exited-keys report, and 23 Dual Governance events
+  (`src/dualgov.ts`, with a real proposal fixture).
+- Sky: the PAS BeamState family, Chief `Lift`, three DSPause notes, StarGuard (three events), `RateLimitDataSet`;
+  Spark Executor (three events).
+- ZKsync: `NewChainExecutionDelay` and the execution delay setter, eighteen ProtocolUpgradeHandler and
+  upgrade timer events (`src/zksync-puh.ts`).
+- Compound Comet: eleven extended pause events and collateral (de)activation (`src/comet.ts`).
+- Venus: one-argument DiamondCut and twelve fixed-rate vault events.
+- Aave V4 Hub helpers (`src/aave-v4.ts`): readable caps (whole tokens, `type(uint40).max` = no cap) and risk premium thresholds.
+- Stablecoin freezes: Tether blacklist, RLUSD, USD1 / FDUSD, PYUSD and USDT0.
+- Across (`src/across.ts`), Lighter gatekeeper (`src/lighter.ts`), Moonwell TemporalGovernor
+  (`src/moonwell.ts`), Safenet staking (`src/safenet.ts`), Curve LlamaLend Configurator and GaugeController
+  `NewGauge`, StarkWare proxy, a.DI, Swell AccessControlManager pause events, SSV `OracleReplaced`,
+  Maple `Upgraded` / `InstanceUpgraded`, ENS `ControllerAdded` / `ControllerRemoved`, Aragon Voting
+  layouts, Safe `ChangedModuleGuard`, Polygon PoS `ProxyUpdated` (joins `proxy.upgraded`).
+- One more named role (198).
+
+### Changed
+
+- README category table and counts regenerated (`npm run categories`).
+
 ## [0.4.0] - 2026-09-29
 
 Governance surfaces: proposals are now visible at creation, not only at queue and execution,

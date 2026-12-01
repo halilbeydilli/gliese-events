@@ -21,6 +21,13 @@ describe('roleNameOf', () => {
     }
   });
 
+  it('names the ALM Proxy role the 12 Oct Sky spell granted on Arbitrum (2026-10-12)', () => {
+    // Rows 14527853 / 14527860 / 14527861 carried this hash unnamed: ALMProxy.CONTROLLER, the right to move the
+    // proxy's funds. The constant is keccak256('CONTROLLER'), with no _ROLE suffix.
+    expect(roleNameOf('0x70546d1c92f8c2132ae23a23f5177aa8526356051c7510df99f50e012d221529')).toBe('CONTROLLER');
+    expect(keccak256(toBytes('CONTROLLER'))).toBe('0x70546d1c92f8c2132ae23a23f5177aa8526356051c7510df99f50e012d221529');
+  });
+
   it('maps DEFAULT_ADMIN_ROLE, which is 32 zero bytes rather than a hash', () => {
     expect(roleNameOf(ZERO)).toBe('DEFAULT_ADMIN_ROLE');
     // A decoder that dropped the leading zeros still resolves.

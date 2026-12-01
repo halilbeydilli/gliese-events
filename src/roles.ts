@@ -278,6 +278,10 @@ const HASHED_ROLE_NAMES: readonly string[] = [
   'ACCOUNTANT_ROLE',
   'PAYER_ROLE',
   'SALE_ROLE',
+  // --- Spark / Sky ALM (2026-10-12) ---
+  // ALMProxy.CONTROLLER() = keccak256('CONTROLLER'), without the _ROLE suffix: read on the Spark ALM Proxy on
+  // Arbitrum (0x92af…8709) on 1 Oct, and the hash our rows of the 12 Oct spell carry (0x70546d1c…1529).
+  'CONTROLLER',
 ];
 
 /** Role hashes that are not `keccak256` of a name. */
@@ -293,6 +297,24 @@ export const ROLE_NAME_BY_HASH: ReadonlyMap<string, string> = new Map<string, st
 ]);
 
 const HEX_RE = /^0x[0-9a-fA-F]{1,64}$/;
+
+/**
+ * Roles that restrict their holder instead of empowering it (2026-10-20, gap scan 19 Oct row 7): on 17 Oct Ethena put two
+ * addresses on sUSDe's blacklist and Telegram said "granted the FULL_RESTRICTED_STAKER_ROLE role", which reads as a
+ * privilege. Effects from ethena-labs StakedUSDe.sol (`_beforeTokenTransfer`, `_deposit`, `_withdraw`): a soft-restricted
+ * address cannot stake; a fully restricted one cannot transfer, stake or unstake, and its balance can be redistributed.
+ */
+export const RESTRICTION_ROLE_EFFECTS: ReadonlyMap<string, string> = new Map<string, string>([
+  ['FULL_RESTRICTED_STAKER_ROLE', 'cannot transfer, stake or unstake'],
+  ['SOFT_RESTRICTED_STAKER_ROLE', 'cannot stake'],
+]);
+
+/** The role's name and what it blocks when it is a restriction role (`RESTRICTION_ROLE_EFFECTS`), else null. */
+export function restrictionRoleOf(hash: unknown): { name: string; effect: string } | null {
+  const name = roleNameOf(hash);
+  const effect = name ? RESTRICTION_ROLE_EFFECTS.get(name) : undefined;
+  return name && effect ? { name, effect } : null;
+}
 
 /**
  * `STAKING_MODULE_UNVETTING_ROLE` for `0x2405…3b57`, `null` for anything we cannot name — callers
